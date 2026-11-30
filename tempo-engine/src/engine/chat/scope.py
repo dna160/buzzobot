@@ -13,8 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-PrincipalKind = Literal["same-origin", "api-key", "unknown"]
-_KINDS: frozenset[str] = frozenset(("same-origin", "api-key", "unknown"))
+PrincipalKind = Literal["same-origin", "api-key", "mcp", "unknown"]
+_KINDS: frozenset[str] = frozenset(("same-origin", "api-key", "mcp", "unknown"))
 
 
 @dataclass(frozen=True)
