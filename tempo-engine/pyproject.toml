@@ -36,6 +36,11 @@ dependencies = [
     # already relies on .env — needed once the service is launched by a
     # process manager (PM2) rather than a shell that already exported it.
     "python-dotenv>=1.0",
+    # Tempo Chat MCP gate (engine/api/mcp_server.py): the official Model Context
+    # Protocol SDK, mounted as a Streamable-HTTP server on the FastAPI app so a
+    # deployed engine is reachable by MCP clients. v2 API; shares pydantic/httpx/
+    # starlette/anyio with the engine already.
+    "mcp>=2.3,<3",
 ]
 
 [dependency-groups]

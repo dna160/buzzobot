@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import date
 from typing import Literal
 
@@ -42,9 +42,9 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, Field, model_validator
 
-from engine.api.edits import Edit, EditError, ensure_edits_schema
 from engine.api.dispatcher import (
     BriefNotFoundError,
     ClientNotEligibleError,
@@ -53,6 +53,16 @@ from engine.api.dispatcher import (
     run_brief_sync,
     start_brief_run_async,
 )
+from engine.api.edits import Edit, EditError, ensure_edits_schema
+from engine.api.mcp_server import (
+    BearerGate,
+    PgBackend,
+    install_backend,
+    mcp,
+    mcp_allowed_hosts,
+    mcp_api_keys,
+    mcp_enabled,
+)
 from engine.chat.agent import run_chat
 from engine.chat.data import PgChatData, resolve_scope
 from engine.chat.log import ensure_chat_schema, record_turn
@@ -60,7 +70,12 @@ from engine.chat.scope import Principal, allowed_tools
 from engine.chat.tools import ToolContext
 from engine.contracts.content import Tier
 from engine.graphs.brief import build_brief_graph
-from engine.graphs.persistence import brief_stats, ensure_schema, insight_checkpointer_conninfo, recent_strategy_runs
+from engine.graphs.persistence import (
+    brief_stats,
+    ensure_schema,
+    insight_checkpointer_conninfo,
+    recent_strategy_runs,
+)
 from engine.llm.client import LmStudioClient, LmStudioConfig, LmStudioError, LmStudioUnreachable
 from engine.materiality.persistence import ensure_schema as ensure_rankings_schema
 from engine.ports.tempo_read import create_pool
@@ -81,22 +96,39 @@ async def lifespan(app: FastAPI):
     if not db_url:
         raise RuntimeError("TEMPO_ENGINE_DATABASE_URL is required (see scripts/bootstrap_engine_role.py)")
 
-    async with AsyncPostgresSaver.from_conn_string(insight_checkpointer_conninfo(db_url)) as checkpointer:
+    async with AsyncExitStack() as stack:
+        checkpointer = await stack.enter_async_context(
+            AsyncPostgresSaver.from_conn_string(insight_checkpointer_conninfo(db_url))
+        )
         await checkpointer.setup()
         app.state.graph = build_brief_graph(checkpointer)
         app.state.read_conn = await create_pool(db_url)
+        stack.push_async_callback(app.state.read_conn.close)
         await ensure_schema(app.state.read_conn)
         await ensure_rankings_schema(app.state.read_conn)
         await ensure_edits_schema(app.state.read_conn)
         await ensure_chat_schema(app.state.read_conn)
         app.state.chat_config = LmStudioConfig.for_chat()
-        try:
-            yield
-        finally:
-            await app.state.read_conn.close()
+        if mcp_enabled():
+            # The MCP gate shares the engine's pool + chat config. A mounted
+            # sub-app's lifespan never runs, so its session manager is started
+            # here (SDK: StreamableHTTPSessionManager must run() before requests).
+            install_backend(PgBackend(app.state.read_conn, app.state.chat_config))
+            await stack.enter_async_context(mcp.session_manager.run())
+        yield
 
 
 app = FastAPI(title="Tempo Intelligence Engine — Review API", lifespan=lifespan)
+
+# The MCP gate is mounted only when at least one bearer key is configured
+# (TEMPO_MCP_API_KEYS); unset ⇒ the engine exposes no MCP endpoint at all.
+# streamable_http_path="/" under the "/mcp" mount serves the endpoint at "/mcp/".
+if mcp_enabled():
+    _mcp_asgi = mcp.streamable_http_app(
+        streamable_http_path="/",
+        transport_security=TransportSecuritySettings(allowed_hosts=mcp_allowed_hosts()),
+    )
+    app.mount("/mcp", BearerGate(_mcp_asgi, mcp_api_keys()))
 
 
 class CreateBriefRequest(BaseModel):
@@ -246,6 +278,7 @@ async def healthz(request: Request) -> dict:
         "brief_types": ["gmv", "awareness", "install", "strategy"],
         "llm": {"base_url": llm.base_url, "model": llm.model, "max_tokens": llm.max_tokens, "concurrency": llm.concurrency},
         "chat": {"base_url": chat.base_url, "model": chat.model or None},
+        "mcp": {"enabled": mcp_enabled(), "path": "/mcp/"},
         "last_strategy_run": strategy[0] if strategy else None,
         "strategy_runs": strategy,
         **stats,
