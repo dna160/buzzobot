@@ -26,6 +26,7 @@ from typing import Protocol
 
 import asyncpg
 from mcp.server import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent
 
 from engine.chat.agent import ChatResult, run_chat
@@ -236,6 +237,19 @@ def mcp_enabled() -> bool:
 
 def mcp_allowed_hosts() -> list[str]:
     """Host allowlist for the SDK's transport security (it 421s behind a
-    hostname otherwise). Defaults to localhost for local dev."""
+    hostname otherwise). Defaults to localhost for local dev. The single value
+    `*` turns the host check off entirely (see `mcp_transport_security`)."""
     hosts = [h.strip() for h in os.environ.get("TEMPO_MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
     return hosts or ["127.0.0.1", "localhost"]
+
+
+def mcp_transport_security() -> TransportSecuritySettings:
+    """The transport security for the mount. `TEMPO_MCP_ALLOWED_HOSTS=*` disables
+    the DNS-rebinding host check — handy when the engine runs on a GPU box behind
+    a tunnel whose hostname changes (e.g. a quick cloudflared URL). The bearer
+    gate is still the real protection; the host check only guards browsers
+    against DNS rebinding, which a non-browser MCP client is not subject to."""
+    hosts = mcp_allowed_hosts()
+    if hosts == ["*"]:
+        return TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    return TransportSecuritySettings(allowed_hosts=hosts)

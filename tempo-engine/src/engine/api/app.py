@@ -42,7 +42,6 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
-from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel, Field, model_validator
 
 from engine.api.dispatcher import (
@@ -59,9 +58,9 @@ from engine.api.mcp_server import (
     PgBackend,
     install_backend,
     mcp,
-    mcp_allowed_hosts,
     mcp_api_keys,
     mcp_enabled,
+    mcp_transport_security,
 )
 from engine.chat.agent import run_chat
 from engine.chat.data import PgChatData, resolve_scope
@@ -126,7 +125,7 @@ app = FastAPI(title="Tempo Intelligence Engine — Review API", lifespan=lifespa
 if mcp_enabled():
     _mcp_asgi = mcp.streamable_http_app(
         streamable_http_path="/",
-        transport_security=TransportSecuritySettings(allowed_hosts=mcp_allowed_hosts()),
+        transport_security=mcp_transport_security(),
     )
     app.mount("/mcp", BearerGate(_mcp_asgi, mcp_api_keys()))
 

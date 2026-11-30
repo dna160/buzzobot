@@ -211,6 +211,16 @@ def test_mcp_disabled_by_default(monkeypatch):
     assert M.mcp_enabled() is True and M.mcp_api_keys() == ("a", "b")
 
 
+def test_transport_security_wildcard_disables_host_check(monkeypatch):
+    monkeypatch.setenv("TEMPO_MCP_ALLOWED_HOSTS", "*")
+    ts = M.mcp_transport_security()
+    assert ts.enable_dns_rebinding_protection is False
+
+    monkeypatch.setenv("TEMPO_MCP_ALLOWED_HOSTS", "tempo.example.com")
+    ts2 = M.mcp_transport_security()
+    assert ts2.allowed_hosts == ["tempo.example.com"]
+
+
 def test_mcp_endpoint_over_http_gates_then_handshakes():
     """The whole stack over real HTTP: the bearer gate 401s an unauthenticated
     request, and a valid key + MCP `initialize` reaches the server (200). Proves
